@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from src.data.lead_loader import load_split
-from src.data.splits import select_fold
+from src.data.splits import date_holdout, select_fold
 from src.eval.metrics import hourly_metrics
 
 SHIFTS = [1, 2, 3, 23, 24, 48, 72, 168]
@@ -100,19 +100,26 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=42)  # configs/*.yaml의 seed와 같아야 같은 Fold가 된다
     ap.add_argument("--folds", type=int, nargs="+", default=None)
     ap.add_argument("--no-test", action="store_true")
+    ap.add_argument("--date-holdout", action="store_true", help="검증 건물 x 검증 날짜 구간만 평가 (splits.date_holdout)")
+    ap.add_argument("--date-gap-days", type=int, default=7)
     args = ap.parse_args(argv)
     folds = list(range(args.n_splits)) if args.folds is None else args.folds
 
     df, raw, b = build_frame(args.raw_dir, args.cache_dir, "train")
     feats = [c for c in df.columns if c not in DROP]
     y = df["anomaly"].to_numpy()
-    building_ids = load_split(args.raw_dir, "train", args.cache_dir).building_ids
+    grid = load_split(args.raw_dir, "train", args.cache_dir)
+    building_ids = grid.building_ids
+    day = (pd.to_datetime(df["timestamp"]).dt.normalize() - grid.start).dt.days.to_numpy()
     print(f"train rows={len(df)} features={len(feats)} pos_rate={y.mean():.4f}")
 
     models, summary = [], {}
     for k in folds:
         tr_idx, va_idx = select_fold(building_ids, k, args.n_splits, args.seed)
         tr, va = np.isin(b, tr_idx), np.isin(b, va_idx)
+        if args.date_holdout:
+            train_days, eval_days = date_holdout(grid.n_days, k, args.n_splits, args.date_gap_days)
+            tr, va = tr & train_days[day], va & eval_days[day]
         model = fit(df.loc[tr, feats], y[tr], args.seed + k)
         prob = model.predict_proba(df.loc[va, feats])[:, 1]
         res = {

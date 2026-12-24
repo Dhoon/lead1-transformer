@@ -15,6 +15,7 @@ import torch
 from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score
 
 from src.data.dataset import inference_batches
+from src.data.splits import date_masks
 from src.models.dual_context import DualContextTransformer, ModelConfig
 from src.train.common import get_device, max_group_size
 from src.train.train_supervised import predict, prepare
@@ -55,7 +56,7 @@ def evaluate(ckpt_path: Path, window: int, device, fold: int | None = None) -> d
     )
     prob = predict(model, ds_eval, batches, device)
     eval_grid = grid.subset(eval_idx)
-    keep = eval_grid.present
+    keep = eval_grid.present & date_masks(cfg["cv"], fold, grid.n_days)[1][None, :, None]
     y, p = eval_grid.anomaly[keep].astype(int), prob[keep]
     missing = ~eval_grid.observed[keep]
 

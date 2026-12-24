@@ -18,7 +18,7 @@ from src.data.dataset import RandomWindowBatchSampler, WindowDataset, collate_wi
 from src.data.day_patches import LogStandardizer, impute_missing
 from src.data.input_channels import add_channels
 from src.data.lead_loader import concat_grids, load_split
-from src.data.splits import select_fold
+from src.data.splits import date_masks, select_fold
 from src.eval.kaggle_submission import make_submission
 from src.eval.metrics import hourly_metrics
 from src.models.dual_context import DualContextTransformer, ModelConfig, model_inputs
@@ -105,6 +105,7 @@ def prepare(cfg: dict, fold: int, model_cfg: ModelConfig, norm: LogStandardizer 
     if policy == "exclude_missing":
         label_mask &= observed
     label_mask[eval_idx] = False  # 검증/테스트 정답은 학습에 쓰지 않는다.
+    label_mask[:, ~date_masks(cfg["cv"], fold, grid.n_days)[0]] = False  # date_holdout: 검증 날짜 레이블도 쓰지 않는다.
 
     if ev["peer_pool"] not in PEER_POOLS:
         raise ValueError(f"peer_pool must be one of {list(PEER_POOLS)}")
@@ -196,7 +197,9 @@ def main(argv=None):
 
         if fold >= 0:
             eval_grid = grid.subset(eval_idx)
-            keep = eval_grid.present
+            eval_days = date_masks(cfg["cv"], fold, grid.n_days)[1][None, :, None]
+            keep = eval_grid.present & eval_days
+            seen = eval_grid.present & ~eval_days  # date_holdout일 때만 비어 있지 않다 (참고용)
             row = {"epoch": epoch}
             for w in windows:
                 batches = inference_batches(
@@ -205,6 +208,8 @@ def main(argv=None):
                 )
                 prob = predict(model, ds_eval, batches, device)
                 row[f"T={w}"] = hourly_metrics(eval_grid.anomaly[keep], prob[keep], ev.get("threshold", 0.5))
+                if seen.any():
+                    row[f"T={w}_seen_dates"] = hourly_metrics(eval_grid.anomaly[seen], prob[seen], ev.get("threshold", 0.5))
             history.append(row)
             print(f"epoch {epoch} eval {json.dumps(row)}")
             (out / "metrics.json").write_text(json.dumps(history, indent=2))
