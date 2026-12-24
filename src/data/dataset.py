@@ -9,7 +9,7 @@ from torch.utils.data import Dataset, Sampler
 class WindowDataset(Dataset):
     """키 `(target_pos, start, T)` -> 대상 건물과 Zone/Type 그룹의 같은 연속 T일.
 
-    x: 결측 대체·정규화가 끝난 전체 격자 `[n_all, n_days, 24]` (NaN 없음).
+    x: 결측 대체·정규화가 끝난 전체 격자 `[n_all, n_days, 24]` (NaN 없음, 채널이 C개면 24×C).
     targets: 대상 건물 행 인덱스. zone_idx / type_idx: `[len(targets), G]` (열 0 = 대상 건물, -1 = 패딩).
     labels / label_mask: Train에서만 준다. observed: `observation_mask` 보관용 (모델 입력 아님).
     """
@@ -88,7 +88,7 @@ def collate_windows(items: list[dict]) -> dict:
             continue
         groups = [it[f"{name}_daily"] for it in items]
         g = max(x.shape[1] for x in groups)
-        daily = torch.zeros(len(items), t, g, 24)
+        daily = torch.zeros(len(items), t, g, groups[0].shape[-1])
         member = torch.zeros(len(items), t, g, dtype=torch.bool)
         for k, x in enumerate(groups):
             daily[k, :, : x.shape[1]] = x

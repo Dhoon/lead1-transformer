@@ -63,6 +63,7 @@ class LogStandardizer:
 
     mean: float = 0.0
     std: float = 1.0
+    channel_scale: dict | None = None  # 편차 채널별 학습 Fold 표준편차 (src/data/input_channels.py)
 
     def fit(self, values: np.ndarray, observed: np.ndarray) -> "LogStandardizer":
         logv = np.log1p(np.clip(values[observed], 0, None))
@@ -75,4 +76,4 @@ class LogStandardizer:
         return ((np.log1p(np.clip(filled, 0, None)) - self.mean) / self.std).astype(np.float32)
 
     def state_dict(self) -> dict:
-        return {"mean": self.mean, "std": self.std}
+        return {"mean": self.mean, "std": self.std, "channel_scale": self.channel_scale}

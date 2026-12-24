@@ -77,6 +77,8 @@ class ModelConfig:
     # none = Window 전체 날짜 참조. same_day = d일 Query는 d일 Peer만 (같은 문서 7장, all_peers 전용)
     cross_attention_temporal_mask: str = "none"
     max_window_days: int = 64
+    # Day Token 입력 채널 수 C (data.input_channels 길이로 정해진다). 1 = 전력값만이라 이전 Checkpoint도 그대로 불러온다.
+    input_channels: int = 1
 
     def __post_init__(self):
         if self.d_model % self.n_heads:
@@ -159,14 +161,14 @@ class DualContextTransformer(nn.Module):
         super().__init__()
         self.cfg = cfg
         d, norm_first = cfg.d_model, cfg.layer_norm == "pre"
-        self.patch = DayPatchEmbedding(d)
+        self.patch = DayPatchEmbedding(d, channels=cfg.input_channels)
         self.day_pe = SinusoidalDayPE(d, max_days=max(512, cfg.max_window_days))
         enc_pe = self.day_pe if cfg.encoder_positional_encoding != "none" else None
         context_pe = self.day_pe if cfg.encoder_context_day_pe != "none" else None
         layers = {"zone": cfg.zone_encoder_layers, "type": cfg.type_encoder_layers}
         # nn.ModuleDict의 "type" 키는 내장 메서드와 충돌하므로 `zone_encoder`/`type_encoder` 속성으로 등록한다.
         for c in cfg.contexts:
-            patch = self.patch if cfg.share_patch_embedding else DayPatchEmbedding(d)
+            patch = self.patch if cfg.share_patch_embedding else DayPatchEmbedding(d, channels=cfg.input_channels)
             if cfg.per_day:
                 encoder = PerDayEncoder(
                     patch, context_pe, d, cfg.n_heads, cfg.d_ff, layers[c], cfg.dropout, norm_first,
@@ -194,6 +196,7 @@ class DualContextTransformer(nn.Module):
         type_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """target_daily: `[B, T, 24]`, {zone,type}_daily: `[B, T, G, 24]`, mask: `[B, T×G]` -> logits `[B, T, 24]`.
+        input_channels = C > 1이면 입력의 마지막 축은 24×C다.
 
         Cross-Attention Memory: joint_days = 전체 Token `[B, T×G, D]`,
         per_day_buildings = 날짜별 대상 Context `[B, T, D]` 또는 [대상, Peer 평균] `[B, 2T, D]`.

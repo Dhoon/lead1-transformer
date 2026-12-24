@@ -16,6 +16,7 @@ from torch.utils.data import DataLoader
 
 from src.data.dataset import RandomWindowBatchSampler, WindowDataset, collate_windows, inference_batches
 from src.data.day_patches import LogStandardizer, impute_missing
+from src.data.input_channels import add_channels
 from src.data.lead_loader import concat_grids, load_split
 from src.data.splits import select_fold
 from src.eval.kaggle_submission import make_submission
@@ -91,6 +92,11 @@ def prepare(cfg: dict, fold: int, model_cfg: ModelConfig, norm: LogStandardizer 
     if norm is None:
         norm = LogStandardizer().fit(grid.values[train_idx], observed[train_idx])
     x = norm.transform(filled)
+    channels = data.get("input_channels", ["meter"])
+    if len(channels) != model_cfg.input_channels:
+        raise ValueError(f"data.input_channels {len(channels)}개와 model input_channels={model_cfg.input_channels}가 다르다.")
+    if len(channels) > 1:
+        x, norm.channel_scale = add_channels(x, grid.values, channels, train_idx, observed, norm.channel_scale)
 
     policy = data["missing_reading_loss_policy"]
     if policy not in LOSS_POLICIES:
@@ -129,7 +135,8 @@ def main(argv=None):
     tcfg, ev = cfg["train"], cfg["eval"]
     if tcfg.get("normal_only", False):
         raise ValueError("SPEC 5.1: 이상 시간을 포함한 날짜도 학습에 쓴다 (normal_only=false).")
-    model_cfg = ModelConfig.from_dict({**cfg["model"], "max_window_days": tcfg["max_window_days"]})
+    model_cfg = ModelConfig.from_dict({**cfg["model"], "max_window_days": tcfg["max_window_days"],
+                                      "input_channels": len(cfg["data"].get("input_channels", ["meter"]))})
 
     grid, ds_train, ds_eval, norm, eval_idx = prepare(cfg, fold, model_cfg)
     train_group = max_group_size(ds_train.zone_idx, ds_train.type_idx)

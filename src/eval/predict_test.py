@@ -25,6 +25,7 @@ from src.train.train_supervised import predict, prepare
 def load_normalizer(state: dict) -> LogStandardizer:
     norm = LogStandardizer()
     norm.mean, norm.std = state["mean"], state["std"]
+    norm.channel_scale = state.get("channel_scale")
     return norm
 
 
