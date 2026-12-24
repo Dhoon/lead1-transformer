@@ -199,7 +199,7 @@ def main(argv=None):
             eval_grid = grid.subset(eval_idx)
             eval_days = date_masks(cfg["cv"], fold, grid.n_days)[1][None, :, None]
             keep = eval_grid.present & eval_days
-            seen = eval_grid.present & ~eval_days  # date_holdout일 때만 비어 있지 않다 (참고용)
+            other_dates = eval_grid.present & ~eval_days  # date_holdout일 때만 비어 있지 않다 (참고용)
             row = {"epoch": epoch}
             for w in windows:
                 batches = inference_batches(
@@ -208,8 +208,8 @@ def main(argv=None):
                 )
                 prob = predict(model, ds_eval, batches, device)
                 row[f"T={w}"] = hourly_metrics(eval_grid.anomaly[keep], prob[keep], ev.get("threshold", 0.5))
-                if seen.any():
-                    row[f"T={w}_seen_dates"] = hourly_metrics(eval_grid.anomaly[seen], prob[seen], ev.get("threshold", 0.5))
+                if other_dates.any():
+                    row[f"T={w}_seen_dates"] = hourly_metrics(eval_grid.anomaly[other_dates], prob[other_dates], ev.get("threshold", 0.5))
             history.append(row)
             print(f"epoch {epoch} eval {json.dumps(row)}")
             (out / "metrics.json").write_text(json.dumps(history, indent=2))
