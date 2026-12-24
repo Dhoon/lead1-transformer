@@ -14,7 +14,9 @@ run() {
     echo "job $SLURM_JOB_ID commit $(git rev-parse --short HEAD) config $CONFIG fold $FOLD"
     python -m src.train.train_supervised --config "$CONFIG" --fold "$FOLD" || return 1
     OUT=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1], encoding='utf-8'))['output_dir'])" "$CONFIG")/fold$FOLD
-    python -m src.eval.threshold_curve "$OUT/best.pt" "$OUT/last.pt" --window 64
+    # 평가 기본 Window = eval.window_days의 첫 값
+    WINDOW=$(python -c "import sys, yaml; w = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))['eval']['window_days']; print(w[0] if isinstance(w, list) else w)" "$CONFIG")
+    python -m src.eval.threshold_curve "$OUT/best.pt" "$OUT/last.pt" --window "$WINDOW"
 }
 run 2>&1 | ts
 code=$?
