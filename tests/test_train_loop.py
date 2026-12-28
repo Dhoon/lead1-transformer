@@ -10,7 +10,7 @@ from src.train.train_supervised import main as train_main
 from tests.conftest import make_frame
 
 
-@pytest.mark.parametrize("config", ["dh_peeronly", "dh_peeronly_ch6", "v3_pm_peeronly_ch6"])
+@pytest.mark.parametrize("config", ["dh_peeronly", "dh_peeronly_ch6", "v3_pm_peeronly_ch6", "dh_ch7_nogap", "dh_ch7_nogap_conv"])
 def test_two_epochs_end_to_end(tmp_path, config):
     save_grid(grid_from_frame(*make_frame(n_buildings=10, n_days=60)), tmp_path / "grid_train.npz")
     with open(f"configs/{config}.yaml", encoding="utf-8") as f:
@@ -32,4 +32,5 @@ def test_two_epochs_end_to_end(tmp_path, config):
     threshold_main([str(out / "last.pt"), "--window", "8", "--device", "cpu"])
     curve = json.loads((out / "last.threshold_T8.json").read_text())
     assert curve["pr_auc"] == pytest.approx(history[-1]["T=8"]["pr_auc"], abs=1e-4)  # 같은 날짜만 채점
+    assert curve["pr_auc_core"] == pytest.approx(history[-1]["T=8"]["pr_auc_core"], abs=1e-4)
     assert total > history[-1]["T=8"]["n"] or not holdout

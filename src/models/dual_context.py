@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, fields
 import torch
 from torch import nn
 
+from src.models.hourly_conv import HourlyConvPath
 from src.models.hourly_head import HourlyAnomalyHead
 from src.models.patch_embedding import DayPatchEmbedding, SinusoidalDayPE
 from src.models.set_encoder import CONTEXT_POOLINGS, JointDayEncoder, PerDayEncoder
@@ -79,6 +80,10 @@ class ModelConfig:
     max_window_days: int = 64
     # Day Token 입력 채널 수 C (data.input_channels 길이로 정해진다). 1 = 전력값만이라 이전 Checkpoint도 그대로 불러온다.
     input_channels: int = 1
+    # 0 = 끔 (이전 Checkpoint와 같음). > 0이면 대상 건물의 시간별 입력을 Day Token을 거치지 않고 1D Conv로 보는 경로를
+    # 추가해 24시간 logits에 더한다 (src/models/hourly_conv.py). 값은 Conv 은닉 채널 수.
+    hourly_conv_channels: int = 0
+    hourly_conv_kernel: int = 7
 
     def __post_init__(self):
         if self.d_model % self.n_heads:
@@ -186,6 +191,11 @@ class DualContextTransformer(nn.Module):
             cfg.fusion_include_availability, cfg.cross_attention_temporal_mask == "same_day",
         )
         self.head = HourlyAnomalyHead(d)
+        # 마지막에 만들어 나머지 가중치의 초기값이 Conv 없는 모델과 같다.
+        self.hourly_conv = (
+            HourlyConvPath(cfg.input_channels, cfg.hourly_conv_channels, cfg.hourly_conv_kernel, cfg.dropout)
+            if cfg.hourly_conv_channels else None
+        )
 
     def forward(
         self,
@@ -215,7 +225,8 @@ class DualContextTransformer(nn.Module):
                 memories[c] = encoder(daily, mask)
             else:
                 memories[c] = (encoder(daily, mask), mask)
-        return self.head(self.decoder(h, memories))
+        logits = self.head(self.decoder(h, memories))
+        return logits if self.hourly_conv is None else logits + self.hourly_conv(target_daily)
 
 
 def model_inputs(batch: dict) -> dict:

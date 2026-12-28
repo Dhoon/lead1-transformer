@@ -20,7 +20,7 @@ from src.data.input_channels import add_channels
 from src.data.lead_loader import concat_grids, load_split
 from src.data.splits import date_masks, select_fold
 from src.eval.kaggle_submission import make_submission
-from src.eval.metrics import hourly_metrics
+from src.eval.metrics import core_hours, gap_adjacent, hourly_metrics
 from src.models.dual_context import DualContextTransformer, ModelConfig, model_inputs
 from src.train.common import (
     build_groups, get_device, load_config, max_group_size, run_dir, set_seed, to_device,
@@ -106,6 +106,8 @@ def prepare(cfg: dict, fold: int, model_cfg: ModelConfig, norm: LogStandardizer 
     label_mask = grid.present.copy()
     if policy == "exclude_missing":
         label_mask &= observed
+    if data.get("exclude_gap_adjacent_labels", False):  # 결측 옆 이상은 기록 끊김의 흔적이라 배우지 않게 한다.
+        label_mask &= ~gap_adjacent(observed)
     label_mask[eval_idx] = False  # 검증/테스트 정답은 학습에 쓰지 않는다.
     label_mask[:, ~date_masks(cfg["cv"], fold, grid.n_days)[0]] = False  # date_holdout: 검증 날짜 레이블도 쓰지 않는다.
 
@@ -202,6 +204,7 @@ def main(argv=None):
             eval_days = date_masks(cfg["cv"], fold, grid.n_days)[1][None, :, None]
             keep = eval_grid.present & eval_days
             other_dates = eval_grid.present & ~eval_days  # date_holdout일 때만 비어 있지 않다 (참고용)
+            core = keep & core_hours(eval_grid.values)
             row = {"epoch": epoch}
             for w in windows:
                 batches = inference_batches(
@@ -210,6 +213,7 @@ def main(argv=None):
                 )
                 prob = predict(model, ds_eval, batches, device)
                 row[f"T={w}"] = hourly_metrics(eval_grid.anomaly[keep], prob[keep], ev.get("threshold", 0.5))
+                row[f"T={w}"]["pr_auc_core"] = hourly_metrics(eval_grid.anomaly[core], prob[core]).get("pr_auc")  # 주 지표
                 if other_dates.any():
                     row[f"T={w}_seen_dates"] = hourly_metrics(eval_grid.anomaly[other_dates], prob[other_dates], ev.get("threshold", 0.5))
             history.append(row)
