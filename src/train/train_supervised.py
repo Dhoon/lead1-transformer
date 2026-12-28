@@ -135,7 +135,9 @@ def main(argv=None):
     cfg = load_config(args.config)
     fold = cfg["cv"]["fold"] if args.fold is None else args.fold
     cfg["cv"]["fold"] = fold  # Checkpoint에 실제 학습 Fold를 남긴다 (threshold_curve가 이 값으로 검증 건물을 다시 만든다)
-    set_seed(cfg["seed"])
+    # seed는 건물 Fold 나누기에도 쓴다. train_seed를 주면 Fold는 그대로 두고 초기값과 학습 샘플 순서만 바꾼다.
+    train_seed = cfg.get("train_seed", cfg["seed"])
+    set_seed(train_seed)
     device = get_device(cfg.get("device", "auto"))
     tcfg, ev = cfg["train"], cfg["eval"]
     if tcfg.get("normal_only", False):
@@ -182,7 +184,7 @@ def main(argv=None):
         sampler = RandomWindowBatchSampler(
             len(ds_train), grid.n_days, tcfg["min_window_days"], tcfg["max_window_days"],
             tcfg["samples_per_epoch"], tcfg["batch_size"], train_group, tcfg.get("max_tokens_per_batch"),
-            seed=cfg["seed"] + epoch,
+            seed=train_seed + epoch,
         )
         loader = DataLoader(ds_train, batch_sampler=sampler, collate_fn=collate_windows, num_workers=cfg.get("num_workers", 0))
         for step, batch in enumerate(loader):
