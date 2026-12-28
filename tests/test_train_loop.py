@@ -10,7 +10,7 @@ from src.train.train_supervised import main as train_main
 from tests.conftest import make_frame
 
 
-@pytest.mark.parametrize("config", ["dh_peeronly", "dh_peeronly_ch6", "v3_pm_peeronly_ch6", "dh_ch7_nogap", "dh_ch7_nogap_conv"])
+@pytest.mark.parametrize("config", ["dh_peeronly", "dh_peeronly_ch6", "v3_pm_peeronly_ch6", "dh_ch7_nogap", "dh_ch7_nogap_conv", "dh_ch5_nogap_conv"])
 def test_two_epochs_end_to_end(tmp_path, config):
     save_grid(grid_from_frame(*make_frame(n_buildings=10, n_days=60)), tmp_path / "grid_train.npz")
     with open(f"configs/{config}.yaml", encoding="utf-8") as f:
@@ -34,3 +34,23 @@ def test_two_epochs_end_to_end(tmp_path, config):
     assert curve["pr_auc"] == pytest.approx(history[-1]["T=8"]["pr_auc"], abs=1e-4)  # 같은 날짜만 채점
     assert curve["pr_auc_core"] == pytest.approx(history[-1]["T=8"]["pr_auc_core"], abs=1e-4)
     assert total > history[-1]["T=8"]["n"] or not holdout
+
+
+def test_stop_after_epochs_keeps_the_schedule(tmp_path):
+    """1 epoch에서 멈춘 결과가 2 epoch 학습의 첫 epoch와 같다 (학습률이 빨리 떨어지지 않는다)."""
+    save_grid(grid_from_frame(*make_frame(n_buildings=10, n_days=60)), tmp_path / "grid_train.npz")
+    histories = []
+    for stop in (None, 1):
+        with open("configs/dh_ch5_nogap_conv.yaml", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f)
+        cfg.update(device="cpu", output_dir=str(tmp_path / f"run{stop}"))
+        cfg["data"].update(raw_dir=str(tmp_path), cache_dir=str(tmp_path))
+        cfg["model"].update(d_model=16, n_heads=2, head_dim=8, d_ff=16)
+        cfg["train"].update(epochs=2, stop_after_epochs=stop, samples_per_epoch=64, max_window_days=8)
+        cfg["eval"]["window_days"] = [8]
+        path = tmp_path / f"cfg{stop}.yaml"
+        path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        train_main(["--config", str(path), "--fold", "1"])
+        histories.append(json.loads((tmp_path / f"run{stop}" / "fold1" / "metrics.json").read_text()))
+    assert len(histories[0]) == 2 and len(histories[1]) == 1
+    assert histories[1][0]["T=8"] == histories[0][0]["T=8"]

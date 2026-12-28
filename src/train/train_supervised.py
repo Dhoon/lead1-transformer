@@ -176,7 +176,8 @@ def main(argv=None):
             out / name,
         )
 
-    for epoch in range(tcfg["epochs"]):
+    # stop_after_epochs: 학습률 스케줄은 epochs 기준 그대로 두고 일찍 멈춘다.
+    for epoch in range(min(tcfg.get("stop_after_epochs") or tcfg["epochs"], tcfg["epochs"])):
         model.train()
         sampler = RandomWindowBatchSampler(
             len(ds_train), grid.n_days, tcfg["min_window_days"], tcfg["max_window_days"],
