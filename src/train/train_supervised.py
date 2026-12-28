@@ -96,7 +96,9 @@ def prepare(cfg: dict, fold: int, model_cfg: ModelConfig, norm: LogStandardizer 
     if len(channels) != model_cfg.input_channels:
         raise ValueError(f"data.input_channels {len(channels)}개와 model input_channels={model_cfg.input_channels}가 다르다.")
     if len(channels) > 1:
-        x, norm.channel_scale = add_channels(x, grid.values, channels, train_idx, observed, norm.channel_scale)
+        # 보간이면 편차 채널도 보간값으로 계산한다. zero_fill/building_median은 기존처럼 결측 시간의 편차를 0으로 둔다.
+        cur = filled if data["missing_value_strategy"] == "interpolate" else None
+        x, norm.channel_scale = add_channels(x, grid.values, channels, train_idx, observed, norm.channel_scale, cur)
 
     policy = data["missing_reading_loss_policy"]
     if policy not in LOSS_POLICIES:

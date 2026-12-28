@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from src.data.dataset import WindowDataset, collate_windows
-from src.data.input_channels import CLIP, DEVIATIONS, add_channels, check_channels, deviation
+from src.data.input_channels import CLIP, DEVIATIONS, add_channels, check_channels, deviation, interpolate_missing
 from src.models.dual_context import DualContextTransformer
 from tests.conftest import small_cfg
 
@@ -72,3 +72,33 @@ def test_model_uses_every_channel():
         ds.x[0, :, 24 * c] += 1.0
         assert not torch.allclose(run(), base)
         ds.x[0, :, 24 * c] -= 1.0
+
+
+def test_interpolation_short_linear_long_weekly():
+    hour = np.tile(np.arange(24, dtype=np.float32), (1, 70, 1)) * 10 + 20  # 매일 같은 낮밤 패턴
+    v = hour.copy()
+    v[0, 30, 5:8] = np.nan   # 3시간: 직선
+    v[0, 40:43] = np.nan     # 3일: 같은 요일·시각 중앙값
+    v[0, 69, 20:] = np.nan   # 시계열 끝: 직선 불가 -> 주간 중앙값
+    f = interpolate_missing(v)
+    obs = ~np.isnan(v)
+    assert np.isfinite(f).all() and np.array_equal(f[obs], v[obs])
+    lin = np.expm1(np.interp([5, 6, 7], [4, 8], np.log1p([60.0, 100.0])))
+    assert np.allclose(f[0, 30, 5:8], lin, rtol=1e-4)
+    assert np.allclose(f[0, 40:43], hour[0, 40:43], rtol=1e-4) and np.allclose(f[0, 69, 20:], hour[0, 69, 20:], rtol=1e-4)
+    assert (interpolate_missing(np.full((1, 70, 24), np.nan, dtype=np.float32)) == 0).all()
+
+
+def test_missing_channel_and_filled_deviation():
+    v = _spike()
+    v[0, 30, 1] = np.nan
+    obs, tr = ~np.isnan(v), np.array([0])
+    f = interpolate_missing(v)
+    x, scale = add_channels(np.zeros_like(v), v, [*ALL, "missing"], tr, obs, filled=f)
+    assert x.shape == (1, 70, 168) and "missing" not in scale
+    assert np.array_equal(x[..., 144:], (~obs).astype(np.float32))
+    d = deviation(v, "next_diff", f)  # 결측 옆 시간도 보간값과 비교한다
+    assert d[0, 30, 0] == pytest.approx(np.log1p(200.0) - np.log1p(f[0, 30, 1]), abs=1e-4) and d[0, 30, 0] > 0
+    full = _spike()
+    for name in DEVIATIONS:  # 결측이 없으면 기존 결과와 같다
+        assert np.array_equal(deviation(full, name, interpolate_missing(full)), deviation(full, name))

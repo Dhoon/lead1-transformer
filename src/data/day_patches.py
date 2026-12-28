@@ -6,8 +6,10 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from src.data.input_channels import interpolate_missing
+
 HOURS = 24
-MISSING_STRATEGIES = ("zero_fill", "building_median")
+MISSING_STRATEGIES = ("zero_fill", "building_median", "interpolate")
 
 
 def hourly_to_grid(
@@ -43,9 +45,12 @@ def impute_missing(values: np.ndarray, strategy: str) -> np.ndarray:
     zero_fill (V1): NaN -> 0. 실제 0 소비량은 그대로 둔다.
     building_median (V2): NaN -> 해당 건물의 관측값 중앙값. 라벨은 쓰지 않는다.
       관측이 하나도 없는 건물은 SPEC 7.1 [미정]이므로 0으로 둔다.
+    interpolate: 24시간 이하는 직선 보간, 더 길면 앞뒤 1~4주 같은 요일·시각의 중앙값 (src/data/input_channels.py).
     """
     if strategy not in MISSING_STRATEGIES:
         raise ValueError(f"missing_value_strategy must be one of {MISSING_STRATEGIES}")
+    if strategy == "interpolate":
+        return interpolate_missing(values).astype(values.dtype)
     observed = ~np.isnan(values)
     if strategy == "zero_fill":
         fill = np.zeros(values.shape[0], dtype=values.dtype)
