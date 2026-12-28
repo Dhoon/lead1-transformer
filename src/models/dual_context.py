@@ -76,6 +76,7 @@ class ModelConfig:
     encoder_input_scope: str = "target_and_peers"
     fusion_include_availability: bool = False  # parallel_concat_mlp Fusion 입력에 Branch 존재 플래그 m_zone, m_type 추가
     # none = Window 전체 날짜 참조. same_day = d일 Query는 d일 Peer만 (같은 문서 7장, all_peers 전용)
+    # causal = d일 Query는 d일까지의 Peer만 (미래 날짜 차단, all_peers 전용)
     cross_attention_temporal_mask: str = "none"
     max_window_days: int = 64
     # Day Token 입력 채널 수 C (data.input_channels 길이로 정해진다). 1 = 전력값만이라 이전 Checkpoint도 그대로 불러온다.
@@ -84,6 +85,7 @@ class ModelConfig:
     # 추가해 24시간 logits에 더한다 (src/models/hourly_conv.py). 값은 Conv 은닉 채널 수.
     hourly_conv_channels: int = 0
     hourly_conv_kernel: int = 7
+    hourly_conv_causal: bool = False  # True = 현재와 지난 시간만 본다
 
     def __post_init__(self):
         if self.d_model % self.n_heads:
@@ -114,10 +116,10 @@ class ModelConfig:
         layout = "day_major_peer" if peers_only else "day_major_target_peer"
         if self.cross_attention_memory_layout != layout:
             raise ValueError(f"cross_attention_memory_layout: {layout} (encoder_input_scope={self.encoder_input_scope})")
-        if self.cross_attention_temporal_mask not in ("none", "same_day"):
-            raise ValueError("cross_attention_temporal_mask: none | same_day")
-        if self.cross_attention_temporal_mask == "same_day" and not (peers_only and self.fusion_include_availability):
-            raise ValueError("same_day는 peers_only + all_peers + fusion_include_availability에서만 쓴다.")
+        if self.cross_attention_temporal_mask not in ("none", "same_day", "causal"):
+            raise ValueError("cross_attention_temporal_mask: none | same_day | causal")
+        if self.cross_attention_temporal_mask != "none" and not (peers_only and self.fusion_include_availability):
+            raise ValueError("same_day와 causal은 peers_only + all_peers + fusion_include_availability에서만 쓴다.")
         if self.fusion_include_availability and self.cross_attention_fusion != "parallel_concat_mlp":
             raise ValueError("fusion_include_availability는 parallel_concat_mlp에서만 쓴다.")
         if self.per_day and self.same_building_attention_bias:
@@ -189,11 +191,12 @@ class DualContextTransformer(nn.Module):
             d, cfg.n_heads, cfg.d_ff, cfg.decoder_layers, cfg.dropout, norm_first,
             cfg.contexts, cfg.ffn_after_each_attention, cfg.decoder_causal_mask, cfg.cross_attention_fusion,
             cfg.fusion_include_availability, cfg.cross_attention_temporal_mask == "same_day",
+            cfg.cross_attention_temporal_mask == "causal",
         )
         self.head = HourlyAnomalyHead(d)
         # 마지막에 만들어 나머지 가중치의 초기값이 Conv 없는 모델과 같다.
         self.hourly_conv = (
-            HourlyConvPath(cfg.input_channels, cfg.hourly_conv_channels, cfg.hourly_conv_kernel, cfg.dropout)
+            HourlyConvPath(cfg.input_channels, cfg.hourly_conv_channels, cfg.hourly_conv_kernel, cfg.dropout, cfg.hourly_conv_causal)
             if cfg.hourly_conv_channels else None
         )
 

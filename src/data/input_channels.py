@@ -1,7 +1,7 @@
 """Day Token 입력 채널: 전력값(meter) + 비교 채널 5개 + 결측 여부(missing). 채널마다 24개 값이라 7채널이면 하루 168개다.
 
 모두 `log1p(meter_reading)`의 차이이고, 하루씩 자르기 전에 건물별 전체 시계열에서 계산한다 (자정 경계 처리).
-레이블은 쓰지 않는다. 미래 시점과 1년 전체 통계를 쓰는 오프라인 탐지용이다. 결측은 빼고 계산하며,
+레이블은 쓰지 않는다. DEVIATIONS는 미래 시점과 1년 전체 통계도 쓰는 오프라인 탐지용이고(prev_diff 제외), PAST_DEVIATIONS는 과거만 쓴다. 결측은 빼고 계산하며,
 현재 값이나 비교할 값이 없으면 편차 0으로 둔다. 단, 보간(missing_value_strategy: interpolate)을 쓰면
 현재 값과 앞뒤 1시간 값은 보간값을 쓴다. 비교 기준(중앙값, 표준편차)은 그때도 관측값으로만 계산한다.
 """
@@ -13,6 +13,7 @@ import numpy as np
 
 HOURS = 24
 WEEK = 168
+PAST_WEEK_SHIFTS = [WEEK * w for w in (1, 2, 3, 4)]  # _shift(x, s > 0) = s시간 전 값
 WEEK_SHIFTS = [WEEK * w for w in (-4, -3, -2, -1, 1, 2, 3, 4)]
 CLIP = 10.0  # 학습 Fold 표준편차로 나눈 뒤 자르는 범위
 
@@ -26,6 +27,13 @@ DEVIATIONS = {
 }
 
 
+# 과거만 보는 편차. 미래를 모르는 설정에서는 meter, prev_diff, missing과 이것만 쓴다.
+PAST_DEVIATIONS = {
+    "week_dev_past": "지난 1~4주 같은 요일·시각의 중앙값 대비",
+    "mean12_dev_past": "직전 12시간(현재 제외) 평균 대비",
+    "mean24_dev_past": "직전 24시간(현재 제외) 평균 대비",
+}
+
 MISSING = "missing"  # 결측이면 1, 관측이면 0 (크기 조정 없음)
 
 
@@ -33,8 +41,8 @@ def check_channels(channels: list[str]) -> list[str]:
     channels = list(channels)
     if not channels or channels[0] != "meter":
         raise ValueError("data.input_channels의 첫 채널은 meter여야 한다.")
-    if len(set(channels)) != len(channels) or not set(channels[1:]) <= {*DEVIATIONS, MISSING}:
-        raise ValueError(f"data.input_channels: meter + {[*DEVIATIONS, MISSING]} 중 중복 없이 고른다. 받은 값: {channels}")
+    if len(set(channels)) != len(channels) or not set(channels[1:]) <= {*DEVIATIONS, *PAST_DEVIATIONS, MISSING}:
+        raise ValueError(f"data.input_channels: meter + {[*DEVIATIONS, *PAST_DEVIATIONS, MISSING]} 중 중복 없이 고른다. 받은 값: {channels}")
     return channels
 
 
@@ -53,6 +61,18 @@ def _shift(x: np.ndarray, s: int) -> np.ndarray:
 def _median_of_shifts(x: np.ndarray, shifts: list[int]) -> np.ndarray:
     # 건물별로 계산해 메모리를 아낀다.
     return np.concatenate([np.nanmedian(np.stack([_shift(row[None], s) for s in shifts]), axis=0) for row in x])
+
+
+def _past_mean(x: np.ndarray, hours: int) -> np.ndarray:
+    """직전 hours시간(현재 제외)의 관측값 평균. 결측은 빼고 실제 관측 개수로 나누며, 관측이 없으면 nan."""
+    obs = ~np.isnan(x)
+    zero = np.zeros((len(x), 1))
+    total = np.concatenate([zero, np.cumsum(np.where(obs, x, 0), axis=1, dtype=np.float64)], axis=1)
+    count = np.concatenate([zero, np.cumsum(obs, axis=1)], axis=1)
+    t = np.arange(x.shape[1])
+    lo = np.maximum(t - hours, 0)
+    n = count[:, t] - count[:, lo]
+    return np.where(n > 0, (total[:, t] - total[:, lo]) / np.maximum(n, 1), np.nan)
 
 
 def _log(values: np.ndarray) -> np.ndarray:
@@ -93,6 +113,10 @@ def deviation(values: np.ndarray, name: str, filled: np.ndarray | None = None) -
             out = (cur - np.nanmedian(x, axis=1, keepdims=True)) / (np.nanstd(x, axis=1, keepdims=True) + 0.05)
         elif name == "week_dev":
             out = cur - _median_of_shifts(x, WEEK_SHIFTS)
+        elif name == "week_dev_past":
+            out = cur - _median_of_shifts(x, PAST_WEEK_SHIFTS)
+        elif name in ("mean12_dev_past", "mean24_dev_past"):
+            out = cur - _past_mean(x, 12 if name == "mean12_dev_past" else 24)
         elif name == "local_dev":
             out = cur - _median_of_shifts(x, [s for s in range(-12, 13) if s])
         elif name == "prev_diff":

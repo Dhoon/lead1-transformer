@@ -10,7 +10,7 @@ from src.train.train_supervised import main as train_main
 from tests.conftest import make_frame
 
 
-@pytest.mark.parametrize("config", ["dh_peeronly", "dh_peeronly_ch6", "v3_pm_peeronly_ch6", "dh_ch7_nogap", "dh_ch7_nogap_conv", "dh_ch5_nogap_conv"])
+@pytest.mark.parametrize("config", ["dh_peeronly", "dh_peeronly_ch6", "v3_pm_peeronly_ch6", "dh_ch7_nogap", "dh_ch7_nogap_conv", "dh_ch5_nogap_conv", "dh_past6_conv"])
 def test_two_epochs_end_to_end(tmp_path, config):
     save_grid(grid_from_frame(*make_frame(n_buildings=10, n_days=60)), tmp_path / "grid_train.npz")
     with open(f"configs/{config}.yaml", encoding="utf-8") as f:

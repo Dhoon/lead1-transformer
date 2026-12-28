@@ -80,18 +80,23 @@ class ParallelFusionDecoderLayer(nn.Module):
     same_day=True (같은 문서 7장 B안): d일 Query는 d일 Peer Key만 본다. Memory는 day-major `[B, T×G, D]`.
         Score Mask M[d, (d', j)] = 0 if d' = d and 유효, else -inf.
         m_c는 날짜별 `[B, T]`: 그날 유효 Peer가 하나라도 있는가. 0인 (샘플, 날짜)는 출력 0, 플래그 0.
+
+    causal_cross=True: 위와 같되 d일 Query가 d일까지(d' <= d)의 Peer Key를 본다. 미래 날짜는 m_c에도 쓰지 않는다.
     """
 
     def __init__(
         self, d_model: int, n_heads: int, d_ff: int, dropout: float, cross_order: tuple[str, ...],
-        availability: bool = False, same_day: bool = False,
+        availability: bool = False, same_day: bool = False, causal_cross: bool = False,
     ):
         super().__init__()
-        if same_day and not availability:
-            raise ValueError("same_day Cross-Attention은 날짜별 Availability 플래그와 함께 쓴다.")
+        if same_day and causal_cross:
+            raise ValueError("same_day와 causal_cross는 함께 쓸 수 없다.")
+        if (same_day or causal_cross) and not availability:
+            raise ValueError("same_day/causal Cross-Attention은 날짜별 Availability 플래그와 함께 쓴다.")
         self.cross_order = tuple(cross_order)
         self.availability = availability
         self.same_day = same_day
+        self.causal_cross = causal_cross
         self.self_attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout, batch_first=True)
         self.self_norm = nn.LayerNorm(d_model)
         self.ffn1 = feed_forward(d_model, d_ff, dropout)
@@ -120,8 +125,8 @@ class ParallelFusionDecoderLayer(nn.Module):
             if not self.availability:
                 outs.append(attn(z, memory, memory, key_padding_mask=~mask, need_weights=False)[0])  # Cross는 Causal 없음
                 continue
-            if self.same_day:
-                o, m = self._same_day_attention(attn, z, memory, mask)   # m: [B, T, 1]
+            if self.same_day or self.causal_cross:
+                o, m = self._same_day_attention(attn, z, memory, mask, self.causal_cross)   # m: [B, T, 1]
             else:
                 avail = mask.any(dim=1)                                  # [B]
                 safe = mask.clone()
@@ -134,14 +139,16 @@ class ParallelFusionDecoderLayer(nn.Module):
         return h + self.dropout(self.ffn2(self.ffn2_norm(h)))
 
     @staticmethod
-    def _same_day_attention(attn: nn.MultiheadAttention, z, memory, mask):
+    def _same_day_attention(attn: nn.MultiheadAttention, z, memory, mask, include_past: bool = False):
         """z: `[B, T, D]`, memory: `[B, T×G, D]`, mask: `[B, T×G]` -> (출력 `[B, T, D]`, 날짜별 존재 `[B, T, 1]`)."""
         b, t, _ = z.shape
         g = memory.shape[1] // t
         if g * t != memory.shape[1]:
-            raise ValueError("same_day는 day-major T×G Memory가 필요하다.")
+            raise ValueError("same_day/causal은 day-major T×G Memory가 필요하다.")
         key_day = torch.arange(t * g, device=z.device) // g                       # [T×G]
-        allowed = (key_day[None, None, :] == torch.arange(t, device=z.device)[None, :, None]) & mask[:, None, :]
+        query_day = torch.arange(t, device=z.device)[:, None]
+        visible = key_day <= query_day if include_past else key_day == query_day    # [T, T×G]
+        allowed = visible[None] & mask[:, None, :]
         avail = allowed.any(dim=-1)                                                 # [B, T]
         safe = allowed.clone()
         safe[..., 0] |= ~avail                                                      # 빈 (샘플, 날짜): 계산만 하고 버린다
@@ -154,7 +161,7 @@ class TemporalDecoder(nn.Module):
     def __init__(
         self, d_model: int, n_heads: int, d_ff: int, n_layers: int, dropout: float, norm_first: bool,
         cross_order: tuple[str, ...], ffn_after_each_attention: bool, causal: bool, fusion: str = "sequential",
-        fusion_availability: bool = False, same_day: bool = False,
+        fusion_availability: bool = False, same_day: bool = False, causal_cross: bool = False,
     ):
         super().__init__()
         self.causal = causal
@@ -162,7 +169,7 @@ class TemporalDecoder(nn.Module):
             if not norm_first:
                 raise ValueError("parallel_concat_mlp는 Pre-LN(layer_norm: pre)에서만 구현했다.")
             self.layers = nn.ModuleList(
-                ParallelFusionDecoderLayer(d_model, n_heads, d_ff, dropout, cross_order, fusion_availability, same_day)
+                ParallelFusionDecoderLayer(d_model, n_heads, d_ff, dropout, cross_order, fusion_availability, same_day, causal_cross)
                 for _ in range(n_layers)
             )
         else:
