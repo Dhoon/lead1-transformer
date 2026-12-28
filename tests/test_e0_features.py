@@ -21,3 +21,19 @@ def test_postprocess_rules():
     out = postprocess(np.full(6, 0.3), raw, building)
     # 건물 5: Row 0(첫), 4(마지막) -> 0, Row 2(값 1) -> 1 / 건물 7: Row 1, 5 -> 0 (마지막이 1이어도 경계 규칙이 우선)
     assert out.tolist() == [0.0, 0.0, 1.0, 0.3, 0.0, 0.0]
+
+
+def test_past_only_features_ignore_the_future():
+    import numpy as np
+    from src.baseline.e0_lgbm import past_mean_fill, value_change
+
+    v = np.random.default_rng(0).gamma(2.0, 50.0, size=(2, 20, 24))
+    v[0, 0, :3] = np.nan
+    v[1, 5, 4:9] = np.nan
+    w = v.copy()
+    w[:, 12:] = w[:, 12:] * 9 + 1
+    fv, fw = past_mean_fill(v), past_mean_fill(w)
+    assert (fv[0, 0, :3] == 0).all() and np.isclose(fv[1, 5, 4], np.nanmean(v[1].reshape(-1)[: 5 * 24 + 4]))
+    a, b = value_change(fv, past_only=True), value_change(fw, past_only=True)
+    assert len(a) == 16 and not any(k.endswith(tuple(f"_-{s}" for s in (1, 24, 168))) for k in a)
+    assert all(np.array_equal(a[k][:, :12], b[k][:, :12], equal_nan=True) for k in a)

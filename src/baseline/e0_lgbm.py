@@ -32,14 +32,14 @@ LGB_PARAMS = dict(
 )
 
 
-def value_change(values: np.ndarray, shifts=SHIFTS) -> dict[str, np.ndarray]:
+def value_change(values: np.ndarray, shifts=SHIFTS, past_only: bool = False) -> dict[str, np.ndarray]:
     """`[nb, n_days, 24]` 격자(결측 대체 후)에서 시각별 차이 X(t)-X(t-s)와 비율 (X(t)+1)/(X(t-s)+1).
 
     s > 0은 과거, s < 0은 미래 시점과 비교한다. 시계열 밖은 nan.
     """
     x = values.reshape(len(values), -1)
     out = {}
-    for s in [k for k in shifts] + [-k for k in shifts]:
+    for s in [k for k in shifts] + ([] if past_only else [-k for k in shifts]):
         prev = np.full_like(x, np.nan)
         if s > 0:
             prev[:, s:] = x[:, :-s]
@@ -50,7 +50,15 @@ def value_change(values: np.ndarray, shifts=SHIFTS) -> dict[str, np.ndarray]:
     return out
 
 
-def build_frame(raw_dir: str, cache_dir: str, split: str) -> tuple[pd.DataFrame, pd.Series, np.ndarray]:
+def past_mean_fill(values: np.ndarray) -> np.ndarray:
+    """결측을 그 시각 이전 관측값의 건물별 평균으로 채운다 (이전 관측이 없으면 0)."""
+    x = values.reshape(len(values), -1)
+    obs = ~np.isnan(x)
+    total, count = np.cumsum(np.where(obs, x, 0), axis=1, dtype=np.float64), np.cumsum(obs, axis=1)
+    return np.where(obs, x, total / np.maximum(count, 1)).reshape(values.shape)
+
+
+def build_frame(raw_dir: str, cache_dir: str, split: str, past_only: bool = False) -> tuple[pd.DataFrame, pd.Series, np.ndarray]:
     """`{split}_features.csv` + Value-change Feature. 반환: (Feature, raw meter_reading, 격자상 건물 위치)."""
     grid = load_split(raw_dir, split, cache_dir)
     df = pd.read_csv(Path(raw_dir) / f"{split}_features.csv")
@@ -61,10 +69,10 @@ def build_frame(raw_dir: str, cache_dir: str, split: str) -> tuple[pd.DataFrame,
 
     # 결측 대체: 건물별 관측값 평균 (논문 2.1)
     mean = np.nanmean(grid.values.reshape(len(grid.values), -1), axis=1)
-    filled = np.where(np.isnan(grid.values), mean[:, None, None], grid.values)
+    filled = past_mean_fill(grid.values) if past_only else np.where(np.isnan(grid.values), mean[:, None, None], grid.values)
     raw = df["meter_reading"].copy()
     df["meter_reading"] = filled[b, d, h]
-    for name, v in value_change(filled).items():
+    for name, v in value_change(filled, past_only=past_only).items():
         df[name] = v[b, d, h].astype(np.float32)
     df["primary_use"] = df["primary_use"].astype("category")
     return df, raw, b
@@ -102,11 +110,13 @@ def main(argv=None):
     ap.add_argument("--no-test", action="store_true")
     ap.add_argument("--date-holdout", action="store_true", help="검증 건물 x 검증 날짜 구간만 평가 (splits.date_holdout)")
     ap.add_argument("--date-gap-days", type=int, default=7)
+    ap.add_argument("--past-only", action="store_true",
+                    help="미래 시점 Shift와 1년 전체로 집계한 gte_* Feature를 빼고, 결측도 과거 평균으로 채운다")
     args = ap.parse_args(argv)
     folds = list(range(args.n_splits)) if args.folds is None else args.folds
 
-    df, raw, b = build_frame(args.raw_dir, args.cache_dir, "train")
-    feats = [c for c in df.columns if c not in DROP]
+    df, raw, b = build_frame(args.raw_dir, args.cache_dir, "train", args.past_only)
+    feats = [c for c in df.columns if c not in DROP and not (args.past_only and c.startswith("gte_"))]
     y = df["anomaly"].to_numpy()
     grid = load_split(args.raw_dir, "train", args.cache_dir)
     building_ids = grid.building_ids
@@ -146,7 +156,7 @@ def main(argv=None):
 
     if not args.no_test:
         del df
-        tdf, traw, tb = build_frame(args.raw_dir, args.cache_dir, "test")
+        tdf, traw, tb = build_frame(args.raw_dir, args.cache_dir, "test", args.past_only)
         prob = np.mean([m.predict_proba(tdf[feats])[:, 1] for m in models], axis=0)
         sample = pd.read_csv(Path(args.raw_dir) / "sample_submission.csv")
         for name, p in (("submission_raw.csv", prob), ("submission_post.csv", postprocess(prob, traw, tb))):
